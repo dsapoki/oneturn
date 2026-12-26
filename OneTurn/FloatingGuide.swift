@@ -34,6 +34,12 @@ struct GuideRoute {
 /// What the floating window shows at a moment.
 struct GuideState {
     var toTurn: Double = 0, type = 6, exit = 0, text = "", eta = Date(), arr = -1, off = false, arrived = false
+
+    /// Everything the card shows, as text: when this is the same, the card would look the same.
+    var look: String {
+        off ? "off|\(GuideCard.clock(eta))|\(arr)"
+            : "\(type)|\(exit)|\(arrived ? "Arrived" : GuideCard.distance(toTurn))|\(text)|\(GuideCard.clock(eta))|\(arr)"
+    }
 }
 
 /// Follows the car along the route (closest point on the line) and works out the next turn and the arrival time.
@@ -91,6 +97,13 @@ final class GuideTracker {
 enum GuideCard {
     static let size = CGSize(width: 320, height: 180)
 
+    private static let clockFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+    static func clock(_ date: Date) -> String { clockFormat.string(from: date) }
+
     static func image(_ s: GuideState) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 2
@@ -126,9 +139,7 @@ enum GuideCard {
             // bottom line: arrival time and charge on arrival
             UIColor(white: 0, alpha: 0.18).setFill()
             ctx.fill(CGRect(x: 0, y: 130, width: size.width, height: 50))
-            let clock = DateFormatter()
-            clock.dateFormat = "HH:mm"
-            draw("Arrive " + clock.string(from: s.eta), in: CGRect(x: 16, y: 140, width: 190, height: 30), size: 22, weight: .semibold)
+            draw("Arrive " + clock(s.eta), in: CGRect(x: 16, y: 140, width: 190, height: 30), size: 22, weight: .semibold)
             if s.arr >= 0 {
                 let c: UIColor = s.arr > 20 ? UIColor(red: 0.75, green: 0.95, blue: 0.6, alpha: 1)
                     : s.arr > 0 ? UIColor(red: 1, green: 0.8, blue: 0.35, alpha: 1) : UIColor(red: 1, green: 0.6, blue: 0.6, alpha: 1)
@@ -153,7 +164,7 @@ enum GuideCard {
         return img?.withTintColor(.white, renderingMode: .alwaysOriginal)
     }
 
-    private static func distance(_ m: Double) -> String {
+    static func distance(_ m: Double) -> String {
         if m < 950 { return "\(Int((m / 10).rounded()) * 10) m" }
         if m < 9950 { return String(format: "%.1f km", m / 1000) }
         return "\(Int((m / 1000).rounded())) km"
@@ -180,6 +191,7 @@ final class FloatingGuide: NSObject {
     private let sampleView = SampleView(frame: CGRect(x: 0, y: 0, width: 2, height: 2))
     private var pip: AVPictureInPictureController?
     private(set) var active = false
+    private var shownLook = "", shownAt = Date.distantPast
 
     func attach(to parent: UIView) {
         sampleView.isUserInteractionEnabled = false
@@ -201,7 +213,7 @@ final class FloatingGuide: NSObject {
         }
         pip?.canStartPictureInPictureAutomaticallyFromInline = true
         active = true
-        show(first)
+        show(first, now: true, hidden: true)
     }
 
     /// Drive ended: no more floating window.
@@ -218,11 +230,18 @@ final class FloatingGuide: NSObject {
         if pip?.isPictureInPictureActive == true { pip?.stopPictureInPicture() }
     }
 
-    func show(_ state: GuideState) {
-        guard active, let cg = GuideCard.image(state).cgImage, let buffer = Self.sampleBuffer(cg) else { return }
-        let layer = sampleView.displayLayer
+    /// Draws the card only when it would look different, or after 10 s, so the window always has a live picture.
+    /// hidden: OneTurn itself is on screen, so nobody sees the card: every 10 s is enough. now: draw at once.
+    func show(_ state: GuideState, now: Bool = false, hidden: Bool = false) {
+        guard active else { return }
+        let look = state.look, layer = sampleView.displayLayer
+        let due = Date().timeIntervalSince(shownAt) >= 10 || layer.status == .failed
+        guard now || due || (!hidden && look != shownLook) else { return }
+        guard let cg = GuideCard.image(state).cgImage, let buffer = Self.sampleBuffer(cg) else { return }
         if layer.status == .failed { layer.flush() }
         layer.enqueue(buffer)
+        shownLook = look
+        shownAt = Date()
     }
 
     private static func sampleBuffer(_ image: CGImage) -> CMSampleBuffer? {

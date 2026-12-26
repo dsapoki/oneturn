@@ -40,8 +40,9 @@ final class WebViewController: UIViewController {
         web.allowsBackForwardNavigationGestures = false
         web.scrollView.bounces = false
         web.scrollView.contentInsetAdjustmentBehavior = .never
-        web.isOpaque = false
         web.backgroundColor = .white
+        web.scrollView.backgroundColor = .white
+        web.underPageBackgroundColor = .white
         if #available(iOS 16.4, *) { web.isInspectable = true }   // lets Safari on a Mac look inside, for fixing problems
 
         let root = UIView()
@@ -53,29 +54,40 @@ final class WebViewController: UIViewController {
         view = root
 
         location.delegate = self
-        location.desiredAccuracy = kCLLocationAccuracyBestForNavigation
         location.activityType = .automotiveNavigation
-        location.distanceFilter = kCLDistanceFilterNone
+        gpsForDriving(false)
+    }
+
+    /// The most precise GPS mode costs the most battery, so it runs only during a drive. While you look at the map or
+    /// plan, about 10 m is enough, and the phone reports only when you have moved.
+    private func gpsForDriving(_ on: Bool) {
+        location.desiredAccuracy = on ? kCLLocationAccuracyBestForNavigation : kCLLocationAccuracyNearestTenMeters
+        location.distanceFilter = on ? kCLDistanceFilterNone : 5
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         web.load(URLRequest(url: Self.home))
         NotificationCenter.default.addObserver(self, selector: #selector(appActive), name: UIApplication.didBecomeActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(appLeaving), name: UIApplication.willResignActiveNotification, object: nil)
     }
 
     @objc private func appActive() { guide.appBecameActive() }
+    @objc private func appLeaving() { refreshGuide(now: true) }   // the floating window is about to open: show the latest
 
     // MARK: - Driving: the route from the page, followed here so the floating window keeps up in the background
 
     private func navStart(_ route: GuideRoute) {
         tracker = GuideTracker(route)
+        gpsForDriving(true)
         location.allowsBackgroundLocationUpdates = true      // keep following the car when you leave the app
         location.showsBackgroundLocationIndicator = true
         if location.authorizationStatus == .authorizedWhenInUse || location.authorizationStatus == .authorizedAlways { location.startUpdatingLocation() }
         guide.start(guideState())
         guideTimer?.invalidate()
-        guideTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.refreshGuide() }   // arrival time moves on even when standing still
+        let timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in self?.refreshGuide() }   // arrival time moves on even when standing still
+        timer.tolerance = 1
+        guideTimer = timer
     }
 
     private func navEnd() {
@@ -83,6 +95,7 @@ final class WebViewController: UIViewController {
         guideTimer?.invalidate(); guideTimer = nil
         guide.stop()
         location.allowsBackgroundLocationUpdates = false
+        gpsForDriving(false)
         if !wantsLocation { location.stopUpdatingLocation() }
     }
 
@@ -91,9 +104,10 @@ final class WebViewController: UIViewController {
         return t.state(at: fix)
     }
 
-    private func refreshGuide() {
+    /// Follows the car on every GPS fix; the card itself is drawn only when needed (see FloatingGuide.show).
+    private func refreshGuide(now: Bool = false) {
         guard tracker != nil else { return }
-        guide.show(guideState())
+        guide.show(guideState(), now: now, hidden: UIApplication.shared.applicationState == .active)
     }
 
     // MARK: - No connection at launch (and no saved copy yet)
@@ -286,6 +300,7 @@ extension WebViewController: WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        UIApplication.shared.isIdleTimerDisabled = false   // the page asks again when it resumes a drive; otherwise the screen may sleep
         webView.reload()   // iOS ended the page to free memory: start it again (a drive in progress resumes by itself)
     }
 }
