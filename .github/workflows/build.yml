@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   ipa:
-    runs-on: macos-15
+    runs-on: macos-15-intel   # 26 Dec 2026: no arm64 Mac (macos-15) was free in two tries; same macOS, other pool
     steps:
       - uses: actions/checkout@v4
 
