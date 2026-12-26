@@ -18,6 +18,7 @@ final class WebViewController: UIViewController {
     private var tracker: GuideTracker?        // set while driving
     private var lastFix: CLLocation?
     private var guideTimer: Timer?
+    private var pageEnded = false             // iOS ended the page while OneTurn was in the background
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .darkContent }
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .allButUpsideDown }
@@ -70,9 +71,34 @@ final class WebViewController: UIViewController {
         web.load(URLRequest(url: Self.home))
         NotificationCenter.default.addObserver(self, selector: #selector(appActive), name: UIApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appLeaving), name: UIApplication.willResignActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(appReturning), name: UIApplication.willEnterForegroundNotification, object: nil)
     }
 
-    @objc private func appActive() { guide.appBecameActive() }
+    @objc private func appActive() {
+        guide.appBecameActive()
+        appReturning()
+        checkPage()
+    }
+
+    /// Back on screen: a page that iOS ended in the meantime, or that could not load, is loaded now (the drive comes back by itself).
+    @objc private func appReturning() {
+        if offline != nil { pageEnded = false; retry() } else if pageEnded { reloadPage() }
+    }
+
+    private func reloadPage() {
+        pageEnded = false
+        if web.url == nil { web.load(URLRequest(url: Self.home)) } else { web.reload() }
+    }
+
+    /// iOS does not always say that it ended the page. So the page is asked a simple question on return;
+    /// if it has gone, it is loaded again.
+    private func checkPage() {
+        guard !web.isLoading else { return }
+        web.evaluateJavaScript("document.readyState") { [weak self] answer, error in
+            guard let self = self, answer == nil || error != nil, !self.web.isLoading else { return }
+            self.reloadPage()
+        }
+    }
     @objc private func appLeaving() { refreshGuide(now: true) }   // the floating window is about to open: show the latest
 
     // MARK: - Driving: the route from the page, followed here so the floating window keeps up in the background
@@ -301,7 +327,9 @@ extension WebViewController: WKNavigationDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         UIApplication.shared.isIdleTimerDisabled = false   // the page asks again when it resumes a drive; otherwise the screen may sleep
-        webView.reload()   // iOS ended the page to free memory: start it again (a drive in progress resumes by itself)
+        // iOS ended the page to free memory. In the background it stays closed until you come back: there it gets no map
+        // graphics and may be ended again. The floating window goes on without the page.
+        if UIApplication.shared.applicationState == .background { pageEnded = true } else { reloadPage() }
     }
 }
 
