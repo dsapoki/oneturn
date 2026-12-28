@@ -29,6 +29,9 @@ final class WebViewController: UIViewController {
         config.websiteDataStore = .default()                // settings, learning and prices are kept between launches
         let scripts = WKUserContentController()
         scripts.addUserScript(WKUserScript(source: Bridge.script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        // the app's own version, shown at the top of OneTurn's Settings
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        scripts.addUserScript(WKUserScript(source: "window.oneturnAppVersion = '\(version)';", injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let handler = WeakHandler(self)
         scripts.add(handler, name: "geo")
         scripts.add(handler, name: "wake")
